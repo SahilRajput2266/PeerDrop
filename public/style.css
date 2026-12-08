@@ -2546,3 +2546,254 @@ body {
     height: 16px;
   }
 }
+
+/* ==========================================================
+   UI UPGRADE LAYER (peer status, share sheet, mobile-first order)
+   ========================================================== */
+
+/* Primary call to action */
+.btn-choose-files {
+  background: linear-gradient(135deg, #38BDF8, #0EA5E9);
+  border-color: transparent;
+  color: #04111F;
+  font-weight: 700;
+  box-shadow: 0 8px 22px -6px rgba(56, 189, 248, 0.55);
+}
+.dropzone-portal:hover .btn-choose-files {
+  background: linear-gradient(135deg, #7DD3FC, #38BDF8);
+  color: #04111F;
+}
+
+/* Dropzone reflects connection state */
+.dropzone-portal[data-state="ready"] {
+  border-color: rgba(16, 185, 129, 0.55);
+  box-shadow: 0 0 0 1px rgba(16, 185, 129, 0.12), 0 24px 60px -28px rgba(16, 185, 129, 0.55);
+}
+.dropzone-portal[data-state="ready"] .portal-icon-box {
+  color: var(--emerald-primary);
+  border-color: rgba(16, 185, 129, 0.45);
+}
+.dropzone-portal[data-state="connecting"] {
+  border-color: rgba(245, 158, 11, 0.45);
+}
+.dropzone-portal[data-state="waiting"] .portal-title {
+  color: var(--text-muted);
+}
+
+/* Peer pins: tidy labels + live connection status */
+.peer-pin { gap: 3px; }
+.peer-pin-name {
+  display: block;
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: center;
+}
+.peer-pin-suffix {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 500;
+  color: var(--text-dim);
+}
+.peer-pin-status {
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(16, 185, 129, 0.15);
+  color: var(--emerald-primary);
+  border: 1px solid rgba(16, 185, 129, 0.35);
+  white-space: nowrap;
+}
+.peer-pin[data-status="connecting"] .peer-pin-avatar {
+  background: linear-gradient(135deg, #F59E0B, #D97706);
+  box-shadow: 0 0 18px rgba(245, 158, 11, 0.55), 0 0 0 2px rgba(255, 255, 255, 0.2);
+  animation: pinLinking 1.4s ease-in-out infinite;
+}
+.peer-pin[data-status="connecting"] .peer-pin-status {
+  background: rgba(245, 158, 11, 0.14);
+  color: #FBBF24;
+  border-color: rgba(245, 158, 11, 0.35);
+}
+.peer-pin[data-status="relay"] .peer-pin-avatar {
+  background: linear-gradient(135deg, #818CF8, #6366F1);
+  box-shadow: 0 0 18px rgba(129, 140, 248, 0.6), 0 0 0 2px rgba(255, 255, 255, 0.2);
+}
+.peer-pin[data-status="relay"] .peer-pin-status {
+  background: rgba(129, 140, 248, 0.15);
+  color: var(--indigo-primary);
+  border-color: rgba(129, 140, 248, 0.4);
+}
+@keyframes pinLinking {
+  50% { opacity: 0.6; }
+}
+
+/* Your node: show it is renamable */
+.center-node-label {
+  max-width: 130px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.center-node-label::after {
+  content: ' ✎';
+  opacity: 0.7;
+}
+
+/* Transfer HUD: long names truncate instead of pushing stats off-screen */
+.hud-top { gap: 12px; }
+.hud-file-info { flex: 1; min-width: 0; }
+.hud-file-texts { min-width: 0; }
+.hud-filename { max-width: 100%; }
+.hud-stats { flex-shrink: 0; }
+
+/* Activity list */
+.history-item { gap: 10px; }
+.history-item-icon {
+  flex-shrink: 0;
+  width: 32px;
+  height: 32px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 16px;
+  background: rgba(255, 255, 255, 0.05);
+  border-radius: 9px;
+}
+.history-item-left { flex: 1; min-width: 0; }
+.history-item-name {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: none;
+}
+
+/* Toasts clear the phone home indicator */
+.toast-shelf {
+  bottom: calc(20px + env(safe-area-inset-bottom, 0px));
+}
+
+/* Modals fit the visible viewport on mobile browsers */
+.modal-overlay {
+  height: 100vh;
+  height: 100dvh;
+  padding: 16px;
+}
+
+/* Share / invite sheet */
+.share-box {
+  position: relative;
+  text-align: center;
+}
+.modal-close {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-muted);
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+}
+.modal-close:hover { color: #FFFFFF; background: rgba(255, 255, 255, 0.12); }
+.share-room-code {
+  font-family: var(--font-mono);
+  color: var(--cyan-primary);
+}
+.share-qr {
+  width: 216px;
+  height: 216px;
+  margin: 4px auto 16px;
+  padding: 10px;
+  background: #FFFFFF;
+  border-radius: 18px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.35), 0 12px 34px -8px rgba(56, 189, 248, 0.35);
+}
+.share-qr svg { width: 100%; height: 100%; display: block; }
+.share-qr-loading { color: #334155; font-size: 12px; padding: 12px; }
+.share-link {
+  display: block;
+  margin-bottom: 18px;
+  padding: 9px 12px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--text-muted);
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  word-break: break-all;
+  text-align: left;
+  cursor: pointer;
+}
+.share-btn-row { justify-content: center; }
+.share-btn-row button { flex: 1; padding-top: 11px; padding-bottom: 11px; }
+
+/* Keyboard focus visibility */
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+.room-chip:focus-visible {
+  outline: 2px solid var(--cyan-primary);
+  outline-offset: 2px;
+}
+
+/* Single-column layouts: put the send action first, radar second */
+@media (max-width: 1024px) {
+  .transfer-control-card { display: contents; }
+  .dropzone-portal { order: 1; }
+  .telemetry-hud { order: 2; }
+  .radar-card { order: 3; }
+  .activity-card { order: 4; }
+}
+
+@media (max-width: 768px) {
+  /* Header fits one row: rename lives on the radar's centre node */
+  .device-badge { display: none; }
+  .header-actions { overflow: visible; }
+
+  /* 16px inputs stop iOS Safari from zooming on focus */
+  .search-input-box input,
+  .modal-text-input { font-size: 16px; }
+  .search-input-box input { padding: 4px 0; }
+  .search-input-box input::placeholder { font-size: 14px; }
+
+  .radar-card-header { flex-direction: row; align-items: center; justify-content: space-between; }
+  .radar-footer-tip { display: none; }
+
+  .btn-choose-files { min-height: 48px; font-size: 15px; }
+  .portal-pills { margin-top: 4px; }
+}
+
+@media (max-width: 480px) {
+  .search-input-box input { padding: 4px 0; }
+  .history-item-name { max-width: none; }
+  .hud-filename { max-width: 100%; }
+  .share-qr { width: 200px; height: 200px; }
+}
+
+/* Grid tracks must be allowed to shrink, or long file names widen the whole page */
+.transfer-hub-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.transfer-hub-grid > *,
+.transfer-control-card > * { min-width: 0; }
+@media (max-width: 1024px) {
+  .transfer-hub-grid { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 480px) {
+  .toast { font-size: 12.5px; padding: 9px 14px; }
+}
+.history-item-meta { white-space: nowrap; }
+@media (max-width: 480px) {
+  .history-item { flex-wrap: wrap; }
+  .history-item-actions { width: 100%; justify-content: flex-end; padding-left: 42px; }
+}

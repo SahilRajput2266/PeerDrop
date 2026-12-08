@@ -115,7 +115,7 @@
             <input 
               type="text" 
               id="inputCustomRoom" 
-              placeholder="Join room code (e.g. PD-1234)..." 
+              placeholder="Enter room code, e.g. 1234" 
               autocomplete="off" 
               spellcheck="false" 
               maxlength="30" 
@@ -215,8 +215,8 @@
               <line x1="12" y1="3" x2="12" y2="15"></line>
             </svg>
           </div>
-          <h3 class="portal-title">Drop Files to Transfer</h3>
-          <p class="portal-subtitle">Drag & drop any file here, or tap below to browse from your device.</p>
+          <h3 class="portal-title" id="portalTitle">Drop Files to Transfer</h3>
+          <p class="portal-subtitle" id="portalSubtitle">Drag & drop any file here, or tap below to browse from your device.</p>
           <div class="portal-action-btn">
             <span class="btn-choose-files">📁 Choose Files / Photos</span>
           </div>
@@ -231,7 +231,7 @@
         <div class="telemetry-hud" id="transferHud" style="display: none;">
           <div class="hud-top">
             <div class="hud-file-info">
-              <div class="hud-file-icon">📄</div>
+              <div class="hud-file-icon" id="hudFileIcon">📄</div>
               <div class="hud-file-texts">
                 <div class="hud-filename" id="hudFileName">file_name.zip</div>
                 <div class="hud-filesize" id="hudFileSize">0 KB / 0 KB</div>
@@ -280,7 +280,7 @@
                 <line x1="16" y1="13" x2="8" y2="13"></line>
                 <line x1="16" y1="17" x2="8" y2="17"></line>
               </svg>
-              <span>No transfers recorded in this session. Connect a second device to begin.</span>
+              <span>No transfers yet. Files you send or receive will appear here.</span>
             </div>
           </div>
         </div>
@@ -519,6 +519,25 @@
   <!-- Toast Notification Shelf -->
   <div id="toastContainer" class="toast-shelf"></div>
 
+  <!-- Share / Invite Modal -->
+  <div class="modal-overlay" id="shareBackdrop" style="display: none;">
+    <div class="modal-box share-box" role="dialog" aria-modal="true" aria-labelledby="shareHeading">
+      <button type="button" class="modal-close" id="btnShareClose" aria-label="Close">&times;</button>
+      <h3 class="modal-heading" id="shareHeading">Invite a device</h3>
+      <p class="modal-sub">Scan with your phone camera, or share the link. Both devices join room <strong id="shareRoomCode" class="share-room-code">PD-0000</strong>.</p>
+      <div class="share-qr" id="shareQr" aria-label="QR code for the invite link">
+        <div class="share-qr-loading">Generating QR…</div>
+      </div>
+      <div class="share-link-row">
+        <code class="share-link" id="shareLinkText">https://…</code>
+      </div>
+      <div class="modal-btn-row share-btn-row">
+        <button type="button" id="btnShareNative" class="btn-modal-secondary" style="display: none;">Share…</button>
+        <button type="button" id="btnShareCopy" class="btn-modal-primary">Copy link</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Rename Device Modal -->
   <div class="modal-overlay" id="modalBackdrop" style="display: none;">
     <div class="modal-box">
@@ -536,6 +555,12 @@
 
   <!-- Socket.IO Client (CDN with local fallback) -->
   <script src="https://cdn.socket.io/4.7.5/socket.io.min.js"></script>
+  <script>
+    // CDN can be blocked on some mobile carriers: fall back to the signaling backend, then the local server
+    if (typeof io === 'undefined') {
+      document.write('<script src="https://thakurboothouse.onrender.com/socket.io/socket.io.min.js"><\/script>');
+    }
+  </script>
   <script>
     if (typeof io === 'undefined') {
       document.write('<script src="/socket.io/socket.io.js"><\/script>');

@@ -58,6 +58,7 @@ app.get('/api/info', (req, res) => {
 });
 
 const io = new Server(server, {
+  maxHttpBufferSize: 2e6, // room for 64 KB relay chunks (base64-encoded over polling)
   cors: {
     origin: '*',
     methods: ['GET', 'POST']
@@ -150,6 +151,23 @@ io.on('connection', (socket) => {
     socket.to(targetId).emit('signal:candidate', {
       senderId: socket.id,
       candidate
+    });
+  });
+
+  // Relay fallback: forward a file chunk to a peer in the same room when direct P2P cannot connect
+  // (e.g. mobile data <-> Wi-Fi behind strict NAT). Acked only after the receiver acks, so the
+  // sender is throttled to the receiver's pace and nothing piles up in server memory.
+  socket.on('relay:data', (payload, ack) => {
+    const reply = typeof ack === 'function' ? ack : () => {};
+    const { targetId, data } = payload || {};
+    const roomPeers = userRoom ? rooms.get(userRoom) : null;
+    if (!roomPeers || !roomPeers.has(targetId)) {
+      return reply({ ok: false, error: 'Peer not in room' });
+    }
+    const target = io.sockets.sockets.get(targetId);
+    if (!target) return reply({ ok: false, error: 'Peer offline' });
+    target.timeout(25000).emit('relay:data', { senderId: socket.id, data }, (err) => {
+      reply(err ? { ok: false, error: 'Peer did not respond' } : { ok: true });
     });
   });
 

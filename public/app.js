@@ -53,12 +53,14 @@
   const hudProgressFill = document.getElementById('hudProgressFill');
   const hudStatus = document.getElementById('hudStatus');
   const historyList = document.getElementById('historyList');
-  const historyEmpty = document.getElementById('historyEmpty');
   const historyCount = document.getElementById('historyCount');
   const btnHistoryClear = document.getElementById('btnHistoryClear');
   const toastContainer = document.getElementById('toastContainer');
   const btnHudDownload = document.getElementById('btnHudDownload');
   const btnHudDownloadText = document.getElementById('btnHudDownloadText');
+  const hudFileIcon = document.getElementById('hudFileIcon');
+  const portalTitle = document.getElementById('portalTitle');
+  const portalSubtitle = document.getElementById('portalSubtitle');
 
   // Modal elements
   const modalBackdrop = document.getElementById('modalBackdrop');
@@ -145,11 +147,22 @@
   const backendParam = urlParams.get('backend');
   let socketUrl = (backendParam === 'local') ? '' : THAKUR_BACKEND_URL;
 
+  if (typeof io === 'undefined') {
+    if (relayText) relayText.textContent = 'OFFLINE';
+    if (scannerStatus) {
+      scannerStatus.textContent = 'Could not load the connection library. Check your internet and reload the page.';
+      scannerStatus.style.color = '#EF4444';
+    }
+    showToast('❌ Network library failed to load. Please reload.');
+    return;
+  }
+
   // Polling-first handshake with auto WebSocket promotion (guaranteed mobile carrier & Wi-Fi compatibility)
   let socket = io(socketUrl, {
     transports: ['polling', 'websocket'],
     reconnection: true,
-    reconnectionAttempts: 10,
+    reconnectionAttempts: Infinity,
+    reconnectionDelayMax: 5000,
     reconnectionDelay: 1000,
     timeout: 12000,
   });
@@ -178,7 +191,22 @@
   const earlyCandidates = new Map(); // senderId -> candidate[] (catches candidates arriving before offer)
 
   // Join Signaling Room
+  function teardownPeer(peerId) {
+    const p = peers.get(peerId);
+    if (p) {
+      try { p.dc && p.dc.close(); } catch (e) {}
+      try { p.pc && p.pc.close(); } catch (e) {}
+      peers.delete(peerId);
+    }
+    earlyCandidates.delete(peerId);
+    receiveStates.delete(peerId);
+  }
+
   socket.on('connect', () => {
+    // A reconnect gives us a new socket.id; other peers drop our old id, so drop theirs too
+    for (const id of Array.from(peers.keys())) teardownPeer(id);
+    earlyCandidates.clear();
+    peerPinsContainer.innerHTML = '';
     socket.emit('room:join', {
       roomId,
       clientName: deviceName + ' #' + socket.id.substring(0, 4),
@@ -238,7 +266,7 @@
   socket.on('peer:joined', (peer) => {
     addPeerPin(peer);
     initiatePeerConnection(peer.id, false, peer.name);
-    showToast(`Peer connected: ${peer.name}`);
+    showToast(`${splitPeerName(peer.name)[0]} joined the room`);
     updateScannerState();
   });
 
@@ -249,36 +277,21 @@
       p.name = updatedPeer.name;
     }
     const pin = document.getElementById('pin-' + updatedPeer.id);
-    if (pin) {
-      const nameEl = pin.querySelector('.peer-pin-name');
-      if (nameEl) nameEl.textContent = updatedPeer.name;
-      const avatarEl = pin.querySelector('.peer-pin-avatar');
-      if (avatarEl) avatarEl.setAttribute('title', `${updatedPeer.name} (${updatedPeer.device || 'Peer'})`);
-    }
-    showToast(`Peer updated name: ${updatedPeer.name} ✎`);
+    if (pin) renderPeerLabel(pin, updatedPeer);
+    showToast(`Peer renamed to ${splitPeerName(updatedPeer.name)[0]} ✎`);
   });
 
   // Peer disconnected
   socket.on('peer:left', (peerId) => {
-    const pin = document.getElementById('pin-' + peerId);
-    if (pin) pin.remove();
-    if (peers.has(peerId)) {
-      const p = peers.get(peerId);
-      if (p.dc) {
-        try { p.dc.close(); } catch(e) {}
-      }
-      if (p.pc) {
-        try { p.pc.close(); } catch(e) {}
-      }
-      peers.delete(peerId);
-    }
-    earlyCandidates.delete(peerId);
+    removePeerPin(peerId);
+    teardownPeer(peerId);
     showToast('A peer disconnected');
     updateScannerState();
   });
 
   // WebRTC Signaling Handlers
   socket.on('signal:offer', async ({ senderId, senderInfo, offer }) => {
+   try {
     let peer = peers.get(senderId);
     if (!peer) {
       peer = initiatePeerConnection(senderId, false, senderInfo?.name);
@@ -304,12 +317,20 @@
     const answer = await peer.pc.createAnswer();
     await peer.pc.setLocalDescription(answer);
     socket.emit('signal:answer', { targetId: senderId, answer });
+   } catch (err) {
+    console.error('Failed to handle offer:', err);
+   }
   });
 
   socket.on('signal:answer', async ({ senderId, answer }) => {
     const peer = peers.get(senderId);
     if (peer) {
-      await peer.pc.setRemoteDescription(new RTCSessionDescription(answer));
+      try {
+        await peer.pc.setRemoteDescription(new RTCSessionDescription(answer));
+      } catch (err) {
+        console.error('Failed to apply answer:', err);
+        return;
+      }
 
       // Process queued candidates
       const allPending = [
@@ -353,6 +374,7 @@
 
   // Peer Connection Lifecycle
   function initiatePeerConnection(targetId, isInitiator, peerName) {
+    if (peers.has(targetId)) teardownPeer(targetId);
     const pc = new RTCPeerConnection(rtcConfig);
     const peerData = { 
       pc, 
@@ -372,14 +394,15 @@
     pc.oniceconnectionstatechange = () => {
       console.log(`ICE Connection state [${targetId}]:`, pc.iceConnectionState);
       if (pc.iceConnectionState === 'failed') {
+        setPeerStatus(targetId, 'relay');
         console.warn('ICE connection failed. Triggering ICE restart...');
         if (isInitiator && pc.restartIce) {
           try {
             pc.restartIce();
-            pc.createOffer({ iceRestart: true }).then(offer => {
-              pc.setLocalDescription(offer);
-              socket.emit('signal:offer', { targetId, offer });
-            }).catch(() => {});
+            pc.createOffer({ iceRestart: true })
+              .then(offer => pc.setLocalDescription(offer))
+              .then(() => socket.emit('signal:offer', { targetId, offer: pc.localDescription }))
+              .catch(err => console.warn('ICE restart failed:', err));
           } catch (_) {}
         }
       }
@@ -391,10 +414,10 @@
       setupDataChannel(dc, targetId);
       peerData.dc = dc;
 
-      pc.createOffer().then(offer => {
-        pc.setLocalDescription(offer);
-        socket.emit('signal:offer', { targetId, offer });
-      });
+      pc.createOffer()
+        .then(offer => pc.setLocalDescription(offer))
+        .then(() => socket.emit('signal:offer', { targetId, offer: pc.localDescription }))
+        .catch(err => console.error('Failed to create offer:', err));
     } else {
       pc.ondatachannel = (e) => {
         const dc = e.channel;
@@ -422,23 +445,49 @@
     }
   }
 
-  // Incoming File Receiving Buffer
-  let incomingFileMeta = null;
-  let receivedBuffers = [];
-  let receivedBytes = 0;
+  // Incoming file receive state, kept per sending peer
+  const receiveStates = new Map(); // peerId -> { meta, buffers, bytes, startTime, lastUi }
   let transferStartTime = 0;
-  let lastReceiverUiUpdate = 0;
+
+  // Keep the phone screen awake while a transfer runs (a locked screen suspends the tab and kills it)
+  let wakeLock = null;
+  let wakeLockUsers = 0;
+  async function acquireWakeLock() {
+    wakeLockUsers++;
+    try {
+      if (!wakeLock && 'wakeLock' in navigator && document.visibilityState === 'visible') {
+        wakeLock = await navigator.wakeLock.request('screen');
+        wakeLock.addEventListener('release', () => { wakeLock = null; });
+      }
+    } catch (_) {}
+  }
+  function releaseWakeLock() {
+    wakeLockUsers = Math.max(0, wakeLockUsers - 1);
+    if (wakeLockUsers === 0 && wakeLock) {
+      wakeLock.release().catch(() => {});
+      wakeLock = null;
+    }
+  }
+  document.addEventListener('visibilitychange', () => {
+    // The browser drops the lock when the tab is hidden; take it back when the user returns
+    if (document.visibilityState === 'visible' && wakeLockUsers > 0 && !wakeLock) {
+      wakeLockUsers--;
+      acquireWakeLock();
+    }
+  });
 
   function setupDataChannel(dc, peerId) {
     dc.binaryType = 'arraybuffer';
     dc.bufferedAmountLowThreshold = 256 * 1024;
 
     dc.onopen = () => {
-      showToast(`P2P DataChannel open with ${peers.get(peerId)?.name || 'peer'} ⚡`);
+      showToast(`Direct P2P link open with ${splitPeerName(peers.get(peerId)?.name || 'peer')[0]} ⚡`);
+      setPeerStatus(peerId, 'p2p');
       updateScannerState();
     };
 
     dc.onclose = () => {
+      if (peers.has(peerId)) setPeerStatus(peerId, 'connecting');
       updateScannerState();
     };
 
@@ -446,102 +495,125 @@
       console.error('DataChannel error:', err);
     };
 
-    dc.onmessage = (e) => {
-      try {
-        if (typeof e.data === 'string') {
-          const msg = JSON.parse(e.data);
-          if (msg.type === 'file-start') {
-            incomingFileMeta = msg;
-            receivedBuffers = [];
-            receivedBytes = 0;
-            transferStartTime = Date.now();
-            lastReceiverUiUpdate = 0;
-            transferHud.style.display = 'block';
-            if (btnHudDownload) btnHudDownload.style.display = 'none';
-            hudFileName.textContent = msg.name;
-            hudFileSize.textContent = `0 B / ${formatBytes(msg.size)}`;
-            hudPercent.textContent = '0%';
-            hudProgressFill.style.width = '0%';
-            hudSpeed.textContent = '0 MB/s';
-            hudStatus.textContent = 'Receiving encrypted stream...';
-          } else if (msg.type === 'file-end') {
-            if (!incomingFileMeta) return;
+    dc.onmessage = (e) => handleIncomingData(peerId, e.data);
+  }
 
-            const fileId = 'rec_' + Date.now() + '_' + Math.random().toString(36).substr(2, 5);
-            const fileName = incomingFileMeta.name;
-            const fileSize = incomingFileMeta.size;
-            const mimeType = incomingFileMeta.mimeType || 'application/octet-stream';
+  // Relay fallback: chunks forwarded through the signaling server when no direct P2P path exists
+  socket.on('relay:data', (msg, ack) => {
+    if (msg && msg.senderId) {
+      const p = peers.get(msg.senderId);
+      if (!(p && p.dc && p.dc.readyState === 'open')) setPeerStatus(msg.senderId, 'relay');
+      handleIncomingData(msg.senderId, msg.data);
+    }
+    if (typeof ack === 'function') ack();
+  });
 
-            // Assemble blob from received chunks
-            const blob = new Blob(receivedBuffers, { type: mimeType });
-            receivedBuffers = []; // Clear RAM chunk arrays
+  function toArrayBuffer(data) {
+    if (data instanceof ArrayBuffer) return data;
+    if (ArrayBuffer.isView(data)) return data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength);
+    return null;
+  }
 
-            const downloadUrl = URL.createObjectURL(blob);
+  // Shared receive path for both transports (direct DataChannel and server relay)
+  function handleIncomingData(peerId, data) {
+    try {
+      if (typeof data === 'string') {
+        const msg = JSON.parse(data);
+        if (msg.type === 'file-start') {
+          if (!receiveStates.has(peerId)) acquireWakeLock();
+          receiveStates.set(peerId, { meta: msg, buffers: [], bytes: 0, startTime: Date.now(), lastUi: 0 });
+          transferHud.style.display = 'block';
+          if (btnHudDownload) btnHudDownload.style.display = 'none';
+          hudFileName.textContent = msg.name;
+          if (hudFileIcon) hudFileIcon.textContent = fileEmoji(msg.name, msg.mimeType);
+          hudFileSize.textContent = `0 B / ${formatBytes(msg.size)}`;
+          hudPercent.textContent = '0%';
+          hudProgressFill.style.width = '0%';
+          hudSpeed.textContent = '0 MB/s';
+          hudStatus.textContent = msg.via === 'relay'
+            ? 'Receiving via secure relay (direct P2P unavailable)...'
+            : 'Receiving encrypted stream...';
+        } else if (msg.type === 'file-end') {
+          const st = receiveStates.get(peerId);
+          if (!st) return;
+          receiveStates.delete(peerId);
+          releaseWakeLock();
 
-            // Save in session map so user can re-download anytime
-            sessionReceivedBlobs.set(fileId, {
-              fileId,
-              blob,
-              name: fileName,
-              size: fileSize,
-              mimeType,
-              objectUrl: downloadUrl
-            });
+          const fileId = 'rec_' + Date.now() + '_' + Math.random().toString(36).substr(2, 5);
+          const fileName = st.meta.name;
+          const fileSize = st.meta.size;
+          const mimeType = st.meta.mimeType || 'application/octet-stream';
 
-            // Try auto-download once (if allowed by browser popup settings)
-            triggerFileDownload(downloadUrl, fileName);
+          const blob = new Blob(st.buffers, { type: mimeType });
+          st.buffers = []; // Release chunk references
 
-            // Present persistent manual download button in HUD
-            if (btnHudDownload) {
-              btnHudDownload.style.display = 'inline-flex';
-              if (btnHudDownloadText) btnHudDownloadText.textContent = `Download (${formatBytes(fileSize)})`;
-              btnHudDownload.onclick = () => {
-                triggerFileDownload(downloadUrl, fileName);
-                showToast(`Saving ${fileName} 💾`);
-              };
-            }
-
-            hudStatus.textContent = 'Transfer complete! Ready to save.';
-            hudPercent.textContent = '100%';
-            hudProgressFill.style.width = '100%';
-            addHistoryItem(fileName, formatBytes(fileSize), 'Received', fileId);
-            showToast(`Received ${fileName} 🎉 (Tap Download button anytime)`);
-            incomingFileMeta = null;
+          if (blob.size !== fileSize) {
+            hudStatus.textContent = `Transfer incomplete (${formatBytes(blob.size)} of ${formatBytes(fileSize)}). Please resend.`;
+            showToast(`❌ ${fileName} arrived incomplete. Ask the sender to resend.`);
+            return;
           }
-        } else {
-          // Binary chunk received
-          if (!incomingFileMeta) return;
 
-          receivedBuffers.push(e.data);
-          receivedBytes += e.data.byteLength;
+          const downloadUrl = URL.createObjectURL(blob);
+          sessionReceivedBlobs.set(fileId, { fileId, blob, name: fileName, size: fileSize, mimeType, objectUrl: downloadUrl });
 
-          // Throttled UI updates for receiver
-          const now = Date.now();
-          if (now - lastReceiverUiUpdate > 80 || receivedBytes >= incomingFileMeta.size) {
-            lastReceiverUiUpdate = now;
-            const pct = Math.min(100, Math.floor((receivedBytes / incomingFileMeta.size) * 100));
-            hudPercent.textContent = pct + '%';
-            hudProgressFill.style.width = pct + '%';
-            hudFileSize.textContent = `${formatBytes(receivedBytes)} / ${formatBytes(incomingFileMeta.size)}`;
+          // Try auto-download once (mobile browsers may block it; the button below always works)
+          triggerFileDownload(downloadUrl, fileName);
 
-            const elapsedSec = (now - transferStartTime) / 1000;
-            const speedMB = (receivedBytes / (1024 * 1024)) / (elapsedSec || 1);
-            hudSpeed.textContent = speedMB.toFixed(1) + ' MB/s';
+          if (btnHudDownload) {
+            btnHudDownload.style.display = 'inline-flex';
+            if (btnHudDownloadText) btnHudDownloadText.textContent = `Download (${formatBytes(fileSize)})`;
+            btnHudDownload.onclick = () => {
+              triggerFileDownload(downloadUrl, fileName);
+              showToast(`Saving ${fileName} 💾`);
+            };
           }
+
+          hudStatus.textContent = 'Transfer complete! Ready to save.';
+          hudPercent.textContent = '100%';
+          hudProgressFill.style.width = '100%';
+          addHistoryItem(fileName, formatBytes(fileSize), 'Received', fileId);
+          showToast(`Received ${fileName} 🎉`);
         }
-      } catch (err) {
-        console.error('Error handling DataChannel message:', err);
+        return;
       }
-    };
+
+      // Binary chunk
+      const st = receiveStates.get(peerId);
+      const buf = toArrayBuffer(data);
+      if (!st || !buf) return;
+
+      st.buffers.push(buf);
+      st.bytes += buf.byteLength;
+
+      const now = Date.now();
+      if (now - st.lastUi > 80 || st.bytes >= st.meta.size) {
+        st.lastUi = now;
+        const pct = st.meta.size ? Math.min(100, Math.floor((st.bytes / st.meta.size) * 100)) : 100;
+        hudPercent.textContent = pct + '%';
+        hudProgressFill.style.width = pct + '%';
+        hudFileSize.textContent = `${formatBytes(st.bytes)} / ${formatBytes(st.meta.size)}`;
+        const elapsedSec = (now - st.startTime) / 1000;
+        hudSpeed.textContent = ((st.bytes / (1024 * 1024)) / (elapsedSec || 1)).toFixed(1) + ' MB/s';
+      }
+    } catch (err) {
+      console.error('Error handling incoming data:', err);
+    }
   }
 
   // Robust File Sending Engine with Slice Chunking & Backpressure Control
   const CHUNK_SIZE = 64 * 1024; // 64 KB binary chunk size (WebRTC standard limit)
   const BUFFER_THRESHOLD = 512 * 1024; // 512 KB backpressure threshold
+  const RELAY_WINDOW = 8; // relay chunks in flight before waiting for the receiver's ack
+  const P2P_WAIT_MS = 8000; // how long to wait for a direct tunnel before using the relay
   let isTransferring = false;
 
-  function waitDrain(dc) {
-    if (dc.bufferedAmount <= BUFFER_THRESHOLD) return Promise.resolve();
+  async function waitDrain(dc) {
+    while (dc.readyState === 'open' && dc.bufferedAmount > BUFFER_THRESHOLD) {
+      await waitDrainOnce(dc);
+    }
+  }
+
+  function waitDrainOnce(dc) {
     return new Promise(resolve => {
       let resolved = false;
       function done() {
@@ -556,103 +628,159 @@
     });
   }
 
+  function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
+
+  async function waitUntil(cond, timeoutMs) {
+    const end = Date.now() + timeoutMs;
+    while (!cond() && Date.now() < end) await sleep(100);
+    return cond();
+  }
+
+  function isP2PFailed(p) {
+    return p.pc && (p.pc.connectionState === 'failed' || p.pc.iceConnectionState === 'failed' || p.pc.connectionState === 'closed');
+  }
+
+  // Direct DataChannel target
+  function createP2PTarget(peerId, dc) {
+    return {
+      peerId, mode: 'p2p',
+      isOpen: () => dc.readyState === 'open',
+      async send(data) {
+        await waitDrain(dc);
+        if (dc.readyState !== 'open') throw new Error('P2P channel closed');
+        dc.send(data);
+      },
+      async flush() {
+        while (dc.readyState === 'open' && dc.bufferedAmount > 0) await sleep(20);
+      }
+    };
+  }
+
+  // Server relay target with a sliding window of acknowledged chunks (end-to-end backpressure)
+  function createRelayTarget(peerId) {
+    let inflight = 0;
+    let failed = null;
+    let waiters = [];
+    const notify = () => { const w = waiters; waiters = []; w.forEach(f => f()); };
+    const waitFor = (cond) => new Promise(res => {
+      const check = () => (cond() ? res() : waiters.push(check));
+      check();
+    });
+    return {
+      peerId, mode: 'relay',
+      isOpen: () => !failed,
+      async send(data) {
+        await waitFor(() => failed || inflight < RELAY_WINDOW);
+        if (failed) throw failed;
+        inflight++;
+        socket.timeout(30000).emit('relay:data', { targetId: peerId, data }, (err, res) => {
+          inflight--;
+          if (err || !res || !res.ok) {
+            failed = failed || new Error(err ? 'Relay timed out' : ((res && res.error) || 'Relay unavailable'));
+          }
+          notify();
+        });
+      },
+      async flush() {
+        await waitFor(() => failed || inflight === 0);
+        if (failed) throw failed;
+      }
+    };
+  }
+
+  // Pick a transport for every peer: direct P2P when it opens, otherwise the relay
+  async function collectTargets() {
+    if (!socket.connected) {
+      // Common on mobile: opening the file picker backgrounds the tab and drops the socket
+      hudStatus.textContent = 'Reconnecting to signaling server...';
+      await waitUntil(() => socket.connected, 20000);
+      if (!socket.connected) throw new Error('No connection to the signaling server. Check your internet.');
+    }
+
+    // After a reconnect the peer list is rebuilt; give it a moment to arrive
+    await waitUntil(() => peers.size > 0, 5000);
+    if (peers.size === 0) return [];
+
+    const settled = () => Array.from(peers.values()).every(p => (p.dc && p.dc.readyState === 'open') || isP2PFailed(p) || p.p2pTimedOut);
+    if (!settled()) {
+      hudStatus.textContent = 'Connecting direct P2P tunnel...';
+      await waitUntil(settled, P2P_WAIT_MS);
+    }
+    // Remember peers that never got a direct tunnel so the next file goes straight to the relay
+    for (const p of peers.values()) {
+      if (!(p.dc && p.dc.readyState === 'open')) p.p2pTimedOut = true;
+    }
+
+    return Array.from(peers.entries()).map(([peerId, p]) => {
+      if (p.dc && p.dc.readyState === 'open') return createP2PTarget(peerId, p.dc);
+      setPeerStatus(peerId, 'relay');
+      return createRelayTarget(peerId);
+    });
+  }
+
   async function sendFileToPeers(file) {
     if (isTransferring) {
       showToast('⚠️ Transfer already in progress. Please wait.');
       return;
     }
 
-    if (peers.size === 0) {
-      showToast('⚠️ No other devices in this room yet. Share the invite link to connect!');
-      return;
-    }
-
-    // Filter peers that have an open or connecting DataChannel
-    const activePeers = [];
-    for (const [, p] of peers.entries()) {
-      if (p.dc) {
-        if (p.dc.readyState === 'open') {
-          activePeers.push(p);
-        } else if (p.dc.readyState === 'connecting') {
-          // Wait up to 3.5s for DataChannel handshake to finalize
-          hudStatus.textContent = 'Connecting direct P2P tunnel...';
-          await new Promise(resolve => {
-            const timer = setTimeout(resolve, 3500);
-            const onOpen = () => {
-              clearTimeout(timer);
-              p.dc.removeEventListener('open', onOpen);
-              resolve();
-            };
-            p.dc.addEventListener('open', onOpen);
-          });
-          if (p.dc.readyState === 'open') {
-            activePeers.push(p);
-          }
-        }
-      }
-    }
-
-    if (activePeers.length === 0) {
-      showToast('⚠️ P2P tunnel establishing with device. Please tap Choose Files again in 2 seconds.');
-      return;
-    }
-
     isTransferring = true;
+    acquireWakeLock();
     transferHud.style.display = 'block';
     if (btnHudDownload) btnHudDownload.style.display = 'none';
     hudFileName.textContent = file.name;
+    if (hudFileIcon) hudFileIcon.textContent = fileEmoji(file.name, file.type);
     hudFileSize.textContent = `0 B / ${formatBytes(file.size)}`;
     hudPercent.textContent = '0%';
     hudProgressFill.style.width = '0%';
     hudSpeed.textContent = '0 MB/s';
-    hudStatus.textContent = 'Broadcasting metadata...';
-    transferStartTime = Date.now();
+    hudStatus.textContent = 'Preparing transfer...';
     let lastUiUpdate = 0;
 
     try {
-      // 1. Notify metadata
-      const metaPayload = JSON.stringify({
+      let targets = await collectTargets();
+      if (targets.length === 0) {
+        hudStatus.textContent = 'No other devices in this room yet.';
+        showToast('⚠️ No other devices in this room yet. Share the invite link to connect!');
+        return;
+      }
+
+      const viaRelay = targets.some(t => t.mode === 'relay');
+      if (viaRelay) console.warn('Direct P2P unavailable for some peers; using relay fallback.');
+
+      // Send to every target; drop a target that fails instead of aborting the others
+      async function sendAll(data) {
+        await Promise.all(targets.map(t => t.send(data).catch(err => {
+          console.warn(`Send to ${t.peerId} failed:`, err);
+          t.dead = err;
+        })));
+        targets = targets.filter(t => !t.dead);
+        if (targets.length === 0) throw new Error('Connection to the other device was lost');
+      }
+
+      // 1. Metadata
+      await Promise.all(targets.map(t => t.send(JSON.stringify({
         type: 'file-start',
         name: file.name,
         size: file.size,
-        mimeType: file.type || 'application/octet-stream'
-      });
+        mimeType: file.type || 'application/octet-stream',
+        via: t.mode
+      })).catch(err => { t.dead = err; })));
+      targets = targets.filter(t => !t.dead);
+      if (targets.length === 0) throw new Error('Could not reach the other device');
 
-      for (const p of activePeers) {
-        if (p.dc.readyState === 'open') {
-          p.dc.send(metaPayload);
-        }
-      }
+      hudStatus.textContent = viaRelay
+        ? 'Streaming via secure relay (direct P2P unavailable on this network)...'
+        : 'Streaming file chunks directly to peer(s)...';
+      transferStartTime = Date.now();
 
-      hudStatus.textContent = 'Streaming file chunks directly to peer(s)...';
-
-      // 2. Stream Binary Chunks with Backpressure & Chunk Slicing
+      // 2. Binary chunks
       let sentBytes = 0;
       for (let offset = 0; offset < file.size; offset += CHUNK_SIZE) {
-        for (const p of activePeers) {
-          if (p.dc.readyState === 'open' && p.dc.bufferedAmount > BUFFER_THRESHOLD) {
-            await waitDrain(p.dc);
-          }
-        }
-
-        const slice = file.slice(offset, Math.min(offset + CHUNK_SIZE, file.size));
-        const chunk = await slice.arrayBuffer();
-
-        let anySent = false;
-        for (const p of activePeers) {
-          if (p.dc.readyState === 'open') {
-            p.dc.send(chunk);
-            anySent = true;
-          }
-        }
-
-        if (!anySent) {
-          throw new Error('Peer connection was closed during transfer');
-        }
-
+        const chunk = await file.slice(offset, Math.min(offset + CHUNK_SIZE, file.size)).arrayBuffer();
+        await sendAll(chunk);
         sentBytes += chunk.byteLength;
 
-        // Throttled UI update
         const now = Date.now();
         if (now - lastUiUpdate > 80 || sentBytes >= file.size) {
           lastUiUpdate = now;
@@ -660,37 +788,22 @@
           hudPercent.textContent = pct + '%';
           hudProgressFill.style.width = pct + '%';
           hudFileSize.textContent = `${formatBytes(sentBytes)} / ${formatBytes(file.size)}`;
-
           const elapsedSec = (now - transferStartTime) / 1000;
-          const speedMB = (sentBytes / (1024 * 1024)) / (elapsedSec || 1);
-          hudSpeed.textContent = speedMB.toFixed(1) + ' MB/s';
+          hudSpeed.textContent = ((sentBytes / (1024 * 1024)) / (elapsedSec || 1)).toFixed(1) + ' MB/s';
         }
       }
 
-      // Ensure buffer is fully drained
-      for (const p of activePeers) {
-        if (p.dc.readyState === 'open' && p.dc.bufferedAmount > 0) {
-          while (p.dc.readyState === 'open' && p.dc.bufferedAmount > 0) {
-            await new Promise(r => setTimeout(r, 20));
-          }
-        }
-      }
-
-      // 3. Send file-end signal
-      const endPayload = JSON.stringify({ type: 'file-end' });
-      for (const p of activePeers) {
-        if (p.dc.readyState === 'open') {
-          p.dc.send(endPayload);
-        }
-      }
+      // 3. End marker, then wait until everything has actually left / been acknowledged
+      await sendAll(JSON.stringify({ type: 'file-end' }));
+      await Promise.all(targets.map(t => t.flush()));
 
       hudStatus.textContent = 'Transfer Completed Successfully! 🚀';
       hudPercent.textContent = '100%';
       hudProgressFill.style.width = '100%';
       addHistoryItem(file.name, formatBytes(file.size), 'Sent');
       showToast(`Successfully sent ${file.name} 🚀`);
-      setTimeout(() => { 
-        if (!isTransferring) transferHud.style.display = 'none'; 
+      setTimeout(() => {
+        if (!isTransferring) transferHud.style.display = 'none';
       }, 4000);
 
     } catch (err) {
@@ -699,43 +812,78 @@
       showToast('❌ Transfer failed: ' + (err.message || 'Error occurred'));
     } finally {
       isTransferring = false;
+      releaseWakeLock();
     }
   }
 
   // Radar UI Nodes
+  // Server names peers "Device Name #ab12"; show the name and keep the short id as a quiet suffix
+  function splitPeerName(name) {
+    const m = /^(.*?)\s+(#[\w-]{2,8})$/.exec(name || '');
+    return m ? [m[1], m[2]] : [name || 'Peer', ''];
+  }
+
+  const STATUS_LABELS = { connecting: 'Connecting', p2p: 'Direct P2P', relay: 'Relay' };
+
+  function setPeerStatus(peerId, status) {
+    const pin = document.getElementById('pin-' + peerId);
+    if (!pin) return;
+    pin.dataset.status = status;
+    const tag = pin.querySelector('.peer-pin-status');
+    if (tag) tag.textContent = STATUS_LABELS[status] || status;
+  }
+
+  // Spread peers evenly around the radar so they never overlap each other or your own node
+  function layoutPeerPins() {
+    const pins = Array.from(peerPinsContainer.querySelectorAll('.peer-pin'));
+    const n = pins.length;
+    const radius = n > 4 ? 38 : 34;
+    pins.forEach((pin, i) => {
+      const angle = (-120 + (360 / Math.max(n, 1)) * i) * Math.PI / 180;
+      pin.style.left = (50 + radius * Math.cos(angle)) + '%';
+      pin.style.top = (50 + radius * Math.sin(angle)) + '%';
+    });
+  }
+
+  function renderPeerLabel(pin, peer) {
+    const [main, suffix] = splitPeerName(peer.name);
+    const nameEl = pin.querySelector('.peer-pin-name');
+    nameEl.innerHTML = `${escapeHTML(main)}${suffix ? ` <span class="peer-pin-suffix">${escapeHTML(suffix)}</span>` : ''}`;
+    pin.querySelector('.peer-pin-avatar').setAttribute('title', `${peer.name} (${peer.device || 'Peer'})`);
+  }
+
   function addPeerPin(peer) {
     if (document.getElementById('pin-' + peer.id)) return;
     const pin = document.createElement('div');
     pin.id = 'pin-' + peer.id;
     pin.className = 'peer-pin';
+    pin.dataset.status = 'connecting';
 
-    // Position using percentages so it stays centered across mobile and desktop
-    const angle = Math.random() * 2 * Math.PI;
-    const radiusPercent = 33;
-    const leftPercent = 50 + radiusPercent * Math.cos(angle);
-    const topPercent = 50 + radiusPercent * Math.sin(angle);
-    pin.style.left = leftPercent + '%';
-    pin.style.top = topPercent + '%';
-
-    const isMobile = /mobile|iphone|android|ipad/i.test(peer.device || '');
+    const isMobile = /mobile|iphone|android|ipad|ios/i.test(peer.device || '');
     const deviceIconSvg = isMobile
       ? `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="5" y="2" width="14" height="20" rx="3" ry="3"></rect><line x1="12" y1="18" x2="12.01" y2="18"></line></svg>`
       : `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect><line x1="8" y1="21" x2="16" y2="21"></line><line x1="12" y1="17" x2="12" y2="21"></line></svg>`;
 
     pin.innerHTML = `
-      <div class="peer-pin-avatar" title="${escapeHTML(peer.name)} (${peer.device || 'Peer'})">
-        ${deviceIconSvg}
-      </div>
-      <span class="peer-pin-name">${escapeHTML(peer.name)}</span>
+      <div class="peer-pin-avatar">${deviceIconSvg}</div>
+      <span class="peer-pin-name"></span>
+      <span class="peer-pin-status">${STATUS_LABELS.connecting}</span>
     `;
+    renderPeerLabel(pin, peer);
 
     pin.addEventListener('click', (e) => {
       e.stopPropagation();
-      showToast(`Selected: ${peer.name} 🎯 Pick file to send`);
       fileInput.click();
     });
 
     peerPinsContainer.appendChild(pin);
+    layoutPeerPins();
+  }
+
+  function removePeerPin(peerId) {
+    const pin = document.getElementById('pin-' + peerId);
+    if (pin) pin.remove();
+    layoutPeerPins();
   }
 
   // Active navigation tab synchronization
@@ -754,12 +902,34 @@
   });
 
   function updateScannerState() {
-    if (peers.size > 0) {
-      scannerStatus.textContent = `${peers.size} peer(s) connected and ready to transfer`;
+    const ready = Array.from(peers.values()).filter(p => p.dc && p.dc.readyState === 'open').length;
+    const plural = (n) => `${n} device${n === 1 ? '' : 's'}`;
+    let state;
+    if (ready > 0) {
+      state = 'ready';
+      scannerStatus.textContent = `${plural(ready)} connected · ready`;
       scannerStatus.style.color = '#10B981';
+    } else if (peers.size > 0) {
+      state = 'connecting';
+      scannerStatus.textContent = `${plural(peers.size)} found · linking...`;
+      scannerStatus.style.color = '#F59E0B';
     } else {
-      scannerStatus.textContent = 'Scanning for peers in room...';
+      state = 'waiting';
+      scannerStatus.textContent = 'Scanning for devices...';
       scannerStatus.style.color = '#94A3B8';
+    }
+    if (dropzone) dropzone.dataset.state = state;
+    if (portalTitle && portalSubtitle) {
+      if (state === 'ready') {
+        portalTitle.textContent = `Send to ${plural(Math.max(ready, peers.size))}`;
+        portalSubtitle.textContent = 'Drop files here, or tap to choose. They go straight to the other device.';
+      } else if (state === 'connecting') {
+        portalTitle.textContent = 'Linking devices...';
+        portalSubtitle.textContent = "You can pick files now. They'll send as soon as the link is up.";
+      } else {
+        portalTitle.textContent = 'Waiting for another device';
+        portalSubtitle.textContent = 'Open this room on your other device. Tap Share to scan a QR code.';
+      }
     }
   }
 
@@ -882,15 +1052,74 @@
     window.location.href = targetUrl.toString();
   });
 
-  // Invite Link Copy:
-  btnCopyInvite.addEventListener('click', () => {
+  // Invite / Share sheet with QR code
+  function getInviteUrl() {
     let host = window.location.host;
     const isLocalhost = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
     if (isLocalhost && serverNetworkIp && serverNetworkIp !== 'localhost') {
       host = `${serverNetworkIp}:${serverPort}`;
     }
-    const inviteUrl = `${window.location.protocol}//${host}${window.location.pathname}?room=${encodeURIComponent(roomId)}`;
-    copyText(inviteUrl, 'Invite link copied! Share with another device 📋');
+    const url = new URL(`${window.location.protocol}//${host}${window.location.pathname}`);
+    url.searchParams.set('room', roomId);
+    const backend = urlParams.get('backend');
+    if (backend) url.searchParams.set('backend', backend);
+    return url.toString();
+  }
+
+  const shareBackdrop = document.getElementById('shareBackdrop');
+  const shareQr = document.getElementById('shareQr');
+  const shareLinkText = document.getElementById('shareLinkText');
+  const shareRoomCode = document.getElementById('shareRoomCode');
+  const btnShareNative = document.getElementById('btnShareNative');
+  const btnShareCopy = document.getElementById('btnShareCopy');
+  const btnShareClose = document.getElementById('btnShareClose');
+  let qrLibPromise = null;
+
+  function loadQrLib() {
+    if (window.qrcode) return Promise.resolve(window.qrcode);
+    if (!qrLibPromise) {
+      qrLibPromise = new Promise((resolve, reject) => {
+        const s = document.createElement('script');
+        s.src = 'https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.min.js';
+        s.onload = () => (window.qrcode ? resolve(window.qrcode) : reject(new Error('QR unavailable')));
+        s.onerror = () => { qrLibPromise = null; reject(new Error('QR unavailable')); };
+        document.head.appendChild(s);
+      });
+    }
+    return qrLibPromise;
+  }
+
+  function closeShareModal() { shareBackdrop.style.display = 'none'; }
+
+  function openShareModal() {
+    const url = getInviteUrl();
+    shareLinkText.textContent = url;
+    shareRoomCode.textContent = roomId;
+    btnShareNative.style.display = navigator.share ? '' : 'none';
+    shareBackdrop.style.display = 'flex';
+    shareQr.innerHTML = '<div class="share-qr-loading">Generating QR…</div>';
+    loadQrLib().then(qrcode => {
+      const qr = qrcode(0, 'M');
+      qr.addData(url);
+      qr.make();
+      shareQr.innerHTML = qr.createSvgTag({ cellSize: 4, margin: 2, scalable: true });
+    }).catch(() => {
+      shareQr.innerHTML = '<div class="share-qr-loading">QR code unavailable offline. Use the link below.</div>';
+    });
+  }
+
+  btnCopyInvite.addEventListener('click', openShareModal);
+  btnShareClose.addEventListener('click', closeShareModal);
+  shareBackdrop.addEventListener('click', (e) => { if (e.target === shareBackdrop) closeShareModal(); });
+  btnShareCopy.addEventListener('click', () => copyText(getInviteUrl(), 'Invite link copied 📋'));
+  shareLinkText.addEventListener('click', () => copyText(getInviteUrl(), 'Invite link copied 📋'));
+  btnShareNative.addEventListener('click', () => {
+    navigator.share({ title: 'PeerDrop', text: `Join my PeerDrop room ${roomId}`, url: getInviteUrl() }).catch(() => {});
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    closeShareModal();
+    modalBackdrop.style.display = 'none';
   });
 
   // Copy LAN URL
@@ -929,7 +1158,8 @@
   }
 
   function renderHistoryDOM(item) {
-    if (historyEmpty) historyEmpty.style.display = 'none';
+    const emptyEl = document.getElementById('historyEmpty');
+    if (emptyEl) emptyEl.remove();
 
     const div = document.createElement('div');
     div.className = 'history-item';
@@ -937,9 +1167,10 @@
     const canDownload = item.fileId && sessionReceivedBlobs.has(item.fileId);
 
     div.innerHTML = `
+      <span class="history-item-icon">${fileEmoji(item.name)}</span>
       <div class="history-item-left">
-        <span class="history-item-name">${escapeHTML(item.name)}</span>
-        <span class="history-item-meta">${item.size} &bull; ${timeStr}</span>
+        <span class="history-item-name" title="${escapeHTML(item.name)}">${escapeHTML(item.name)}</span>
+        <span class="history-item-meta">${escapeHTML(item.size)} &bull; ${timeStr}</span>
       </div>
       <div class="history-item-actions">
         ${canDownload ? `<button type="button" class="btn-history-download" data-file-id="${item.fileId}" title="Download this file again"><span>⬇ Download</span></button>` : ''}
@@ -971,9 +1202,9 @@
     historyList.innerHTML = '';
     if (list.length === 0) {
       const emptyDiv = document.createElement('div');
-      emptyDiv.className = 'history-empty';
+      emptyDiv.className = 'activity-empty-state';
       emptyDiv.id = 'historyEmpty';
-      emptyDiv.textContent = 'No transfers yet. Connect a second device using the room code or Wi-Fi URL above.';
+      emptyDiv.innerHTML = '<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline></svg><span>No transfers yet. Files you send or receive will appear here.</span>';
       historyList.appendChild(emptyDiv);
       if (historyCount) historyCount.textContent = '0 transfers';
       return;
@@ -1011,9 +1242,10 @@
 
   // Initial load of saved history
   loadAllHistory();
+  updateScannerState();
 
   function escapeHTML(str) {
-    return str.replace(/[&<>'"]/g, 
+    return String(str ?? '').replace(/[&<>'"]/g, 
       tag => ({
         '&': '&amp;',
         '<': '&lt;',
@@ -1022,6 +1254,21 @@
         '"': '&quot;'
       }[tag] || tag)
     );
+  }
+
+  function fileEmoji(name, mime) {
+    const ext = (String(name || '').split('.').pop() || '').toLowerCase();
+    const m = String(mime || '');
+    if (m.startsWith('image/') || /^(png|jpe?g|gif|webp|heic|heif|svg|bmp)$/.test(ext)) return '🖼️';
+    if (m.startsWith('video/') || /^(mp4|mov|mkv|avi|webm|m4v)$/.test(ext)) return '🎬';
+    if (m.startsWith('audio/') || /^(mp3|wav|m4a|aac|flac|ogg|opus)$/.test(ext)) return '🎵';
+    if (ext === 'pdf') return '📕';
+    if (/^(zip|rar|7z|tar|gz|bz2|xz)$/.test(ext)) return '📦';
+    if (/^(apk|exe|msi|dmg|ipa|deb)$/.test(ext)) return '⚙️';
+    if (/^(doc|docx|txt|rtf|md|odt)$/.test(ext)) return '📝';
+    if (/^(xls|xlsx|csv|ods)$/.test(ext)) return '📊';
+    if (/^(ppt|pptx|key|odp)$/.test(ext)) return '📽️';
+    return '📄';
   }
 
   function formatBytes(bytes) {
@@ -1036,6 +1283,8 @@
     const toast = document.createElement('div');
     toast.className = 'toast';
     toast.textContent = msg;
+    // Keep at most two toasts on screen so they never bury the page on small phones
+    while (toastContainer.children.length >= 2) toastContainer.firstElementChild.remove();
     toastContainer.appendChild(toast);
     setTimeout(() => {
       toast.style.animation = 'toastOut 0.3s forwards';
